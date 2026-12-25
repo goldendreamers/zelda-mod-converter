@@ -2,7 +2,7 @@
 
 Open-source CLI & PyQt6 desktop tool for converting and merging **The Legend of Zelda: Breath of the Wild** (Wii U ↔ Switch 1.5.0) and **Tears of the Kingdom** mods.
 
-> **GameBanana Page:** *(link will be added once published)*
+> **GameBanana Page:** https://gamebanana.com/tools/25629
 
 ## Features
 
