@@ -1,0 +1,37 @@
+[project]
+name = "zelda-mod-converter"
+version = "0.1.0"
+description = "Inspector and deterministic/AI-assisted mod converter for BotW (Wii U <-> Switch) and TotK (Switch)."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "evfl>=1.3.0",
+    "oead>=1.3.0",
+    "pyyaml>=6.0.5",
+    "rstb>=1.2.2",
+    "zstandard>=0.26.0",
+]
+
+[project.scripts]
+zmc = "zelda_mod_converter.cli:main"
+zmc-gui = "zelda_mod_converter.gui_qt:main"
+
+[project.optional-dependencies]
+gui = [
+    "PyQt6>=6.7",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zelda_mod_converter"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

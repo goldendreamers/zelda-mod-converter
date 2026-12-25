@@ -1,0 +1,19 @@
+# Paths to legally dumped base game directories (read-only).
+# Copy this file to `dumps.toml` and fill in the versions you own.
+# `dumps.toml` is gitignored so local paths are not committed.
+
+[botw.switch."1.5.0"]
+# Path containing the Switch BotW 1.5.0 romfs directory
+romfs = ""
+
+[botw.switch."1.9.0"]
+# Path containing the Switch BotW 1.9.0 romfs directory
+romfs = ""
+
+[botw.wiiu."1.5.0"]
+# Optional: Wii U BotW content directory (for 3-way merges or Cemu testing)
+content = ""
+
+[totk.switch."1.2.1"]
+# Optional: TotK romfs directory (must include Pack/ZsDic.pack.zs for .zs files)
+romfs = ""
