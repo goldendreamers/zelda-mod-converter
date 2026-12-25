@@ -1539,6 +1539,11 @@ def merge_switch_mods(
                     warnings.append(
                         f"Multiple mods supply exefs/{rel}; keeping the last one in load order."
                     )
+                if Path(rel).name.lower().startswith("subsdk"):
+                    warnings.append(
+                        f"Native exefs/{rel} (exlaunch plugin) passed through verbatim; "
+                        f"verify it matches target {tgt.version} (version-mismatched subsdk binaries self-disable)."
+                    )
                 dst = merged_exefs / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(paths[-1], dst)
