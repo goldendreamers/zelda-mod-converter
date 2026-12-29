@@ -1550,6 +1550,8 @@ def _upgrade_switch_actor_info(
 
     sw_van_inst: dict[str, int] = {}
     sw_van_prof_max: dict[str, int] = {}
+    sw_van_by_bfres_model: dict[tuple[str, str], int] = {}
+    sw_van_by_bfres_prof: dict[tuple[str, str], int] = {}
     if vanilla_actor_info_path is not None and vanilla_actor_info_path.is_file():
         try:
             v_dec, _ = _unwrap_compression(vanilla_actor_info_path.read_bytes())
@@ -1558,10 +1560,17 @@ def _upgrade_switch_actor_info(
                 vname = str(va.get("name", ""))
                 vinst = int(va.get("instSize", 0))
                 vprof = str(va.get("profile", ""))
+                vbfres = str(va.get("bfres", ""))
+                vmodel = str(va.get("mainModel", ""))
                 if vname and vinst > 0:
                     sw_van_inst[vname] = vinst
                     if vprof and vinst > sw_van_prof_max.get(vprof, 0):
                         sw_van_prof_max[vprof] = vinst
+                    if vbfres:
+                        if vmodel and vinst > sw_van_by_bfres_model.get((vbfres, vmodel), 0):
+                            sw_van_by_bfres_model[(vbfres, vmodel)] = vinst
+                        if vprof and vinst > sw_van_by_bfres_prof.get((vbfres, vprof), 0):
+                            sw_van_by_bfres_prof[(vbfres, vprof)] = vinst
         except Exception:
             sw_van_inst = {}
 
@@ -1580,7 +1589,7 @@ def _upgrade_switch_actor_info(
     van_bfres_sm = _scan_switch_bfres_complexity(vanilla_romfs_dir) if mod_bfres_sm else {}
 
     is_wiiu_table = from_wiiu or bool(prof_pairs)
-    if not is_wiiu_table and not mod_bfres_sm:
+    if not is_wiiu_table and not mod_bfres_sm and not sw_van_by_bfres_model and not sw_van_by_bfres_prof:
         return 0, 0
 
     def _align(val: int, boundary: int) -> int:
@@ -1589,6 +1598,7 @@ def _upgrade_switch_actor_info(
     upgraded_van = 0
     upgraded_new = 0
     upgraded_bfres = 0
+    upgraded_clone = 0
     changed = False
 
     for a in actors:
@@ -1632,6 +1642,23 @@ def _upgrade_switch_actor_info(
                     upgraded_new += 1
                     changed = True
 
+        # Custom clone actors reusing a vanilla Switch (bfres, mainModel) or (bfres, profile)
+        # must have at least the vanilla Switch 64-bit instSize (many Wii U/UKMM mods ship
+        # custom *C clone actors with 32-bit Wii U instSize that OOM inside shrines).
+        if sw_v == 0:
+            abfres = str(a.get("bfres", ""))
+            amodel = str(a.get("mainModel", ""))
+            aprof = str(a.get("profile", ""))
+            if abfres:
+                clone_floor = (
+                    sw_van_by_bfres_model.get((abfres, amodel), 0)
+                    or sw_van_by_bfres_prof.get((abfres, aprof), 0)
+                )
+                if clone_floor > cur_v:
+                    cur_v = _align(clone_floor, 64)
+                    upgraded_clone += 1
+                    changed = True
+
         # BFRES shape/material-complexity floor for custom actors and grown vanilla models
         bfres_key = str(a.get("bfres") or name)
         ms_mm = mod_bfres_sm.get(bfres_key) or mod_bfres_sm.get(name)
@@ -1652,12 +1679,17 @@ def _upgrade_switch_actor_info(
     if changed:
         out_byml = bytes(oead.byml.to_binary(doc, big_endian=False, version=ver))
         actor_info_path.write_bytes(_wrap_compression(out_byml, comp))
-        extra_note = f", {upgraded_bfres} BFRES-grown" if upgraded_bfres else ""
+        extras = []
+        if upgraded_clone:
+            extras.append(f"{upgraded_clone} vanilla-model clone")
+        if upgraded_bfres:
+            extras.append(f"{upgraded_bfres} BFRES-grown")
+        extra_note = f", {', '.join(extras)}" if extras else ""
         warnings.append(
             f"Upgraded ActorInfo.product.sbyml instSize for Switch 64-bit "
             f"({upgraded_van} vanilla + {upgraded_new} new actor(s){extra_note})."
         )
-    return upgraded_van, upgraded_new + upgraded_bfres
+    return upgraded_van, upgraded_new + upgraded_clone + upgraded_bfres
 
 
 def _pack_loose_mainfield_statics(

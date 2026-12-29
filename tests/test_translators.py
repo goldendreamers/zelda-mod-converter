@@ -450,5 +450,36 @@ def test_upgrade_switch_actor_info_grows_bfres_heavy_shrine_instsize(tmp_path: P
     assert new_inst >= 4_000_000
 
 
+def test_upgrade_switch_actor_info_floors_custom_clones_reusing_vanilla_model(tmp_path: Path) -> None:
+    """Custom *C clone actors reusing a vanilla Switch (bfres, mainModel) must get at least the vanilla Switch instSize."""
+    import oead
+    from zelda_mod_converter.converter import _upgrade_switch_actor_info
+
+    van_doc = oead.byml.Hash({
+        "Actors": oead.byml.Array([
+            oead.byml.Hash({"name": "DgnObj_DLC_BattleRoom_Parts_B_01", "bfres": "DgnObj_DLC_BattleRoom_Parts_B", "mainModel": "Parts_B_01", "instSize": oead.S32(205136), "profile": "MapDynamicActive"}),
+        ]),
+        "Hashes": oead.byml.Array([oead.S32(1)]),
+    })
+    mod_doc = oead.byml.Hash({
+        "Actors": oead.byml.Array([
+            oead.byml.Hash({"name": "DgnObj_DLC_BattleRoom_Parts_B_01", "bfres": "DgnObj_DLC_BattleRoom_Parts_B", "mainModel": "Parts_B_01", "instSize": oead.S32(205136), "profile": "MapDynamicActive"}),
+            oead.byml.Hash({"name": "DgnObj_DLC_BattleRoom_Parts_B_01C", "bfres": "DgnObj_DLC_BattleRoom_Parts_B", "mainModel": "Parts_B_01", "instSize": oead.S32(162432), "profile": "MapDynamicActive"}),
+        ]),
+        "Hashes": oead.byml.Array([oead.S32(1), oead.S32(2)]),
+    })
+    van_ai = tmp_path / "van.sbyml"
+    mod_ai = tmp_path / "mod.sbyml"
+    van_ai.write_bytes(bytes(oead.yaz0.compress(bytes(oead.byml.to_binary(van_doc, False, 2)))))
+    mod_ai.write_bytes(bytes(oead.yaz0.compress(bytes(oead.byml.to_binary(mod_doc, False, 2)))))
+
+    warns: list[str] = []
+    _upgrade_switch_actor_info(mod_ai, van_ai, from_wiiu=False, warnings=warns)
+    out_doc = oead.byml.from_binary(bytes(oead.yaz0.decompress(mod_ai.read_bytes())))
+    by_n = {str(a["name"]): int(a["instSize"]) for a in out_doc["Actors"]}
+    assert by_n["DgnObj_DLC_BattleRoom_Parts_B_01C"] >= 205136
+
+
+
 
 
