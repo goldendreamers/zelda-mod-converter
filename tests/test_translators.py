@@ -396,4 +396,59 @@ def test_switch_190_forward_version_sarc_guards() -> None:
     assert oead.aamp.Name(0xA4F6CB6C) not in out_pio.lists
 
 
+def test_upgrade_switch_actor_info_grows_bfres_heavy_shrine_instsize(tmp_path: Path) -> None:
+    """High-shape/high-material modded BFRES actors (e.g. DgnMrgPrt_Dungeon059 133 shapes / 11 mats)
+    must have their ActorInfo instSize grown so per-actor sead::ExpHeap never OOMs on load."""
+    import struct
+    import oead
+    from zelda_mod_converter.converter import _upgrade_switch_actor_info
+
+    def _make_fres(shapes: int, mats: int) -> bytes:
+        buf = bytearray(0x200)
+        buf[0:4] = b"FRES"
+        struct.pack_into("<Q", buf, 0x28, 0x100)  # fmdl_off
+        struct.pack_into("<H", buf, 0xB8, 1)      # fmdl_cnt
+        buf[0x100:0x104] = b"FMDL"
+        struct.pack_into("<H", buf, 0x16A, shapes)
+        struct.pack_into("<H", buf, 0x16C, mats)
+        return bytes(oead.yaz0.compress(bytes(buf)))
+
+    def _make_dgn_pack(shapes: int, mats: int) -> bytes:
+        w = oead.SarcWriter(endian=oead.Endianness.Little)
+        w.files["Model/DgnMrgPrt_Dungeon059.sbfres"] = _make_fres(shapes, mats)
+        _, b = w.write()
+        return bytes(b)
+
+    van_romfs = tmp_path / "van"
+    mod_romfs = tmp_path / "mod"
+    (van_romfs / "Actor").mkdir(parents=True)
+    (van_romfs / "Pack").mkdir(parents=True)
+    (mod_romfs / "Actor").mkdir(parents=True)
+    (mod_romfs / "Pack").mkdir(parents=True)
+
+    (van_romfs / "Pack" / "Dungeon059.pack").write_bytes(_make_dgn_pack(48, 48))
+    (mod_romfs / "Pack" / "Dungeon059.pack").write_bytes(_make_dgn_pack(133, 11))
+
+    ai_doc = oead.byml.Hash({
+        "Actors": oead.byml.Array([
+            oead.byml.Hash({"name": "DgnMrgPrt_Dungeon059", "bfres": "DgnMrgPrt_Dungeon059", "instSize": oead.S32(1785208), "profile": "MapConstPassive"})
+        ]),
+        "Hashes": oead.byml.Array([oead.S32(1)]),
+    })
+    ai_bytes = bytes(oead.yaz0.compress(bytes(oead.byml.to_binary(ai_doc, False, 2))))
+    van_ai = van_romfs / "Actor" / "ActorInfo.product.sbyml"
+    mod_ai = mod_romfs / "Actor" / "ActorInfo.product.sbyml"
+    van_ai.write_bytes(ai_bytes)
+    mod_ai.write_bytes(ai_bytes)
+
+    warns: list[str] = []
+    _upgrade_switch_actor_info(
+        mod_ai, van_ai, from_wiiu=False, warnings=warns, romfs_dir=mod_romfs, vanilla_romfs_dir=van_romfs
+    )
+    out_doc = oead.byml.from_binary(bytes(oead.yaz0.decompress(mod_ai.read_bytes())))
+    new_inst = int(out_doc["Actors"][0]["instSize"])
+    assert new_inst >= 4_000_000
+
+
+
 

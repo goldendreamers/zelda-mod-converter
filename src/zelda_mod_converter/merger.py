@@ -1628,6 +1628,8 @@ def merge_switch_mods(
                 van_ai if (van_ai and van_ai.is_file()) else None,
                 from_wiiu=False,
                 warnings=warnings,
+                romfs_dir=merged_romfs,
+                vanilla_romfs_dir=vanilla_romfs,
             )
 
         # Rebuild Switch 64-bit RSTB covering ALL loose & merged inner SARC resources (Bootup/GameData/TitleBG/DLC)

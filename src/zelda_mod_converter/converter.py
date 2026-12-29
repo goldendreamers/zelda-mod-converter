@@ -1470,18 +1470,72 @@ def _rebuild_botw_rstb(
     return updated_entries
 
 
+def _bfres_shape_mat_counts(raw: bytes) -> tuple[int, int]:
+    """Return (total_shapes, total_materials) across all FMDLs in an uncompressed Switch FRES."""
+    if len(raw) < 0xC0 or raw[:4] != b"FRES":
+        return 0, 0
+    fmdl_off = struct.unpack_from("<Q", raw, 0x28)[0]
+    fmdl_cnt = struct.unpack_from("<H", raw, 0xB8)[0]
+    if fmdl_cnt == 0 or fmdl_cnt > 64:
+        fmdl_cnt = 1
+    shapes = 0
+    mats = 0
+    for i in range(fmdl_cnt):
+        mo = fmdl_off + i * 0x78
+        if mo + 0x78 <= len(raw) and raw[mo : mo + 4] == b"FMDL":
+            shapes += struct.unpack_from("<H", raw, mo + 0x6A)[0]
+            mats += struct.unpack_from("<H", raw, mo + 0x6C)[0]
+    return shapes, mats
+
+
+def _scan_switch_bfres_complexity(romfs_dir: Path | None) -> dict[str, tuple[int, int]]:
+    """Map BFRES stem -> (shapes, materials) for Model/*.sbfres and Pack/Dungeon*.pack DgnMrgPrt models."""
+    out: dict[str, tuple[int, int]] = {}
+    if romfs_dir is None or not romfs_dir.is_dir():
+        return out
+    model_dir = romfs_dir / "Model"
+    if model_dir.is_dir():
+        for p in model_dir.glob("*.sbfres"):
+            if ".Tex" in p.name:
+                continue
+            try:
+                dec, _ = _unwrap_compression(p.read_bytes())
+                sm = _bfres_shape_mat_counts(dec)
+                if sm[0] or sm[1]:
+                    out[p.stem] = sm
+            except Exception:
+                continue
+    pack_dir = romfs_dir / "Pack"
+    if pack_dir.is_dir():
+        for dp in pack_dir.glob("Dungeon*.pack"):
+            try:
+                dec_p, _ = _unwrap_compression(dp.read_bytes())
+                if dec_p[:4] != b"SARC":
+                    continue
+                for f in oead.Sarc(dec_p).get_files():
+                    if f.name.startswith("Model/DgnMrgPrt_") and f.name.endswith(".sbfres") and ".Tex" not in f.name:
+                        dec_m, _ = _unwrap_compression(bytes(f.data))
+                        sm = _bfres_shape_mat_counts(dec_m)
+                        if sm[0] or sm[1]:
+                            out[Path(f.name).stem] = sm
+            except Exception:
+                continue
+    return out
+
+
 def _upgrade_switch_actor_info(
     actor_info_path: Path,
     vanilla_actor_info_path: Path | None,
     *,
     from_wiiu: bool,
     warnings: list[str],
+    romfs_dir: Path | None = None,
+    vanilla_romfs_dir: Path | None = None,
 ) -> tuple[int, int]:
-    """Upgrade Wii U 32-bit ActorInfo.product.sbyml instSize values to Switch 64-bit sizes.
-
-    BotW allocates a per-actor sead::ExpHeap of size `instSize`. Wii U 32-bit values are 1.5x-4.5x
-    too small for Switch 64-bit pointers/NVN objects, causing gsys::ModelNW::initialize ->
-    nn::g3d::ShapeObj::SetupBlockBufferImpl to fail with a nullptr MemoryPool on world load.
+    """Upgrade Wii U 32-bit ActorInfo.product.sbyml instSize values to Switch 64-bit sizes,
+    and ensure modded high-shape/high-material BFRES actors (e.g. Better Shrines DgnMrgPrt_Dungeon059
+    with 133 shapes / 11 mats or DgnMrgPrt_Dungeon030 with 196 shapes / 126 mats) have enough
+    per-actor sead::ExpHeap instSize so gsys::Model material allocation never OOMs.
     """
     if not actor_info_path.is_file():
         return 0, 0
@@ -1522,8 +1576,11 @@ def _upgrade_switch_actor_info(
             prof = str(a.get("profile", ""))
             prof_pairs.setdefault(prof, []).append((m_v, sw_v))
 
+    mod_bfres_sm = _scan_switch_bfres_complexity(romfs_dir)
+    van_bfres_sm = _scan_switch_bfres_complexity(vanilla_romfs_dir) if mod_bfres_sm else {}
+
     is_wiiu_table = from_wiiu or bool(prof_pairs)
-    if not is_wiiu_table:
+    if not is_wiiu_table and not mod_bfres_sm:
         return 0, 0
 
     def _align(val: int, boundary: int) -> int:
@@ -1531,6 +1588,7 @@ def _upgrade_switch_actor_info(
 
     upgraded_van = 0
     upgraded_new = 0
+    upgraded_bfres = 0
     changed = False
 
     for a in actors:
@@ -1541,45 +1599,65 @@ def _upgrade_switch_actor_info(
         if m_v <= 0:
             continue
         sw_v = sw_van_inst.get(name, 0)
-        if sw_v > 0:
-            new_v = max(m_v, sw_v)
-            if new_v % 8 != 0:
-                new_v = _align(new_v, 8)
-            if new_v != m_v:
-                a["instSize"] = oead.S32(new_v)
-                upgraded_van += 1
-                changed = True
-        elif from_wiiu or prof_pairs:
-            # Brand-new mod actor authored on Wii U: scale 32-bit instSize to 64-bit Switch heap
-            prof = str(a.get("profile", ""))
-            pts = prof_pairs.get(prof, [])
-            if pts:
-                near = [s / w for w, s in pts if 0.5 * m_v <= w <= 2.0 * m_v]
-                ratio = max(near) if near else max(s / w for w, s in pts)
-                est = _align(int(m_v * ratio * 1.10), 64)
-            else:
-                if m_v < 10_000:
-                    est = _align(int(m_v * 4.2), 64)
+        cur_v = m_v
+        if is_wiiu_table:
+            if sw_v > 0:
+                new_v = max(cur_v, sw_v)
+                if new_v % 8 != 0:
+                    new_v = _align(new_v, 8)
+                if new_v != cur_v:
+                    cur_v = new_v
+                    upgraded_van += 1
+                    changed = True
+            elif from_wiiu or prof_pairs:
+                # Brand-new mod actor authored on Wii U: scale 32-bit instSize to 64-bit Switch heap
+                prof = str(a.get("profile", ""))
+                pts = prof_pairs.get(prof, [])
+                if pts:
+                    near = [s / w for w, s in pts if 0.5 * cur_v <= w <= 2.0 * cur_v]
+                    ratio = max(near) if near else max(s / w for w, s in pts)
+                    est = _align(int(cur_v * ratio * 1.10), 64)
                 else:
-                    est = _align(max(int(m_v * 1.9) + 70_000, int(m_v * 2.75)), 64)
-                # Guard against double-scaling an already Switch-sized custom actor when no
-                # shared Wii U vanilla entries were present (e.g. pre-scaled BCML/UKMM entry).
-                pmax = sw_van_prof_max.get(prof, 0)
-                if not prof_pairs and pmax > 0 and m_v >= pmax:
-                    est = _align(m_v, 8)
-            if est > m_v:
-                a["instSize"] = oead.S32(est)
-                upgraded_new += 1
-                changed = True
+                    if cur_v < 10_000:
+                        est = _align(int(cur_v * 4.2), 64)
+                    else:
+                        est = _align(max(int(cur_v * 1.9) + 70_000, int(cur_v * 2.75)), 64)
+                    # Guard against double-scaling an already Switch-sized custom actor when no
+                    # shared Wii U vanilla entries were present (e.g. pre-scaled BCML/UKMM entry).
+                    pmax = sw_van_prof_max.get(prof, 0)
+                    if not prof_pairs and pmax > 0 and cur_v >= pmax:
+                        est = _align(cur_v, 8)
+                if est > cur_v:
+                    cur_v = est
+                    upgraded_new += 1
+                    changed = True
+
+        # BFRES shape/material-complexity floor for custom actors and grown vanilla models
+        bfres_key = str(a.get("bfres") or name)
+        ms_mm = mod_bfres_sm.get(bfres_key) or mod_bfres_sm.get(name)
+        if ms_mm is not None:
+            m_sh, m_ma = ms_mm
+            vs_vm = van_bfres_sm.get(bfres_key) or van_bfres_sm.get(name)
+            grew_over_van = vs_vm is None or m_sh > vs_vm[0] or m_ma > vs_vm[1]
+            if (sw_v == 0) or grew_over_van:
+                min_bfres = _align(m_sh * 28_672 + m_ma * 8_192 + 131_072, 64)
+                if cur_v < min_bfres:
+                    cur_v = min_bfres
+                    upgraded_bfres += 1
+                    changed = True
+
+        if cur_v != m_v:
+            a["instSize"] = oead.S32(cur_v)
 
     if changed:
         out_byml = bytes(oead.byml.to_binary(doc, big_endian=False, version=ver))
         actor_info_path.write_bytes(_wrap_compression(out_byml, comp))
+        extra_note = f", {upgraded_bfres} BFRES-grown" if upgraded_bfres else ""
         warnings.append(
             f"Upgraded ActorInfo.product.sbyml instSize for Switch 64-bit "
-            f"({upgraded_van} vanilla + {upgraded_new} new actor(s))."
+            f"({upgraded_van} vanilla + {upgraded_new} new actor(s){extra_note})."
         )
-    return upgraded_van, upgraded_new
+    return upgraded_van, upgraded_new + upgraded_bfres
 
 
 def _pack_loose_mainfield_statics(
@@ -2242,6 +2320,8 @@ def convert_mod(
                             van_actor_info,
                             from_wiiu=(orig_src_plat == Platform.WIIU),
                             warnings=result.warnings,
+                            romfs_dir=ai_path.parent.parent,
+                            vanilla_romfs_dir=dst_dump,
                         )
 
             # Rebuild/grow BotW ResourceSizeTable.product.srsizetable if target dump is available
