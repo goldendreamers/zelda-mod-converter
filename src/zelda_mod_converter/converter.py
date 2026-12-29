@@ -42,7 +42,12 @@ from .emulators import (
     find_emulator_mod_dir,
     install_zip_to_emulator,
 )
-from .layout import convert_layout_bytes, is_layout_big_endian, repair_switch_bflyt_tev_modes
+from .layout import (
+    convert_layout_bytes,
+    find_missing_vanilla_bflyt_symbols,
+    is_layout_big_endian,
+    repair_switch_bflyt_tev_modes,
+)
 from .merge import three_way_merge
 from .models import Endianness, FileCategory, Game, Platform
 from .msbt import (
@@ -678,6 +683,41 @@ def _sanitize_switch_sarc(
                 changed = True
             elif not converted_xlnk:
                 writer.files[f.name] = orig
+        elif (
+            f.name in vfiles
+            and (
+                dec[:4] == b"XLNK"
+                or (f.name.lower().endswith(".bars") and "m_ui" in Path(f.name).name.lower())
+            )
+            and orig != vfiles[f.name]
+        ):
+            # Guard against older Switch 1.5.0 XLNK DBs (ELink2DB/SLink2DB) or M_UI*.bars downgrading
+            # newer 1.8.0/1.9.0 target tables that have significantly more entries.
+            try:
+                v_dec_bin, _ = _unwrap_compression(vfiles[f.name])
+            except Exception:
+                v_dec_bin = b""
+            if v_dec_bin and len(dec) < int(len(v_dec_bin) * 0.85):
+                writer.files[f.name] = vfiles[f.name]
+                warnings.append(
+                    f"Restored target vanilla {f.name} in {rel_path} (older mod binary was {len(dec)}B vs vanilla {len(v_dec_bin)}B)"
+                )
+                changed = True
+            else:
+                writer.files[f.name] = orig
+        elif (
+            f.name in vfiles
+            and orig != vfiles[f.name]
+            and (
+                f.name.lower().endswith(".bnsh")
+                or ("region" in Path(f.name).name.lower() and f.name.lower().endswith(".bflan"))
+            )
+        ):
+            # Never let an older mod downgrade compiled Switch layout shaders (.bnsh) or
+            # version-specific Region*Type.bflan animations against a newer target dump.
+            writer.files[f.name] = vfiles[f.name]
+            warnings.append(f"Restored target vanilla version-sensitive layout resource: {rel_path}/{f.name}")
+            changed = True
         elif dec[:6] in {b"FLYT\xfe\xff", b"FLAN\xfe\xff"}:
             # Strip Wii U GamePad DRC-only layouts that do not exist on Switch
             if ("drc" in Path(f.name).name.lower() or b"Nt_GamePadIllust" in dec) and f.name not in vfiles:
@@ -691,7 +731,15 @@ def _sanitize_switch_sarc(
                     if is_layout_big_endian(conv_lyt) is False:
                         v_lyt = _unwrap_compression(vfiles[f.name])[0] if f.name in vfiles else None
                         conv_lyt, _ = repair_switch_bflyt_tev_modes(conv_lyt, v_lyt)
-                        writer.files[f.name] = _wrap_compression(conv_lyt, comp)
+                        miss_p, miss_g = find_missing_vanilla_bflyt_symbols(conv_lyt, v_lyt)
+                        if (miss_p or miss_g) and f.name in vfiles:
+                            writer.files[f.name] = vfiles[f.name]
+                            warnings.append(
+                                f"Restored target vanilla BFLYT {rel_path}/{f.name} "
+                                f"(older mod missing {len(miss_p)} pane(s), {len(miss_g)} group(s))"
+                            )
+                        else:
+                            writer.files[f.name] = _wrap_compression(conv_lyt, comp)
                         converted_lyt = True
                         changed = True
                 except Exception:
@@ -710,13 +758,22 @@ def _sanitize_switch_sarc(
                     v_lyt = _unwrap_compression(vfiles[f.name])[0]
                 except Exception:
                     v_lyt = None
-            repaired_lyt, tev_fixes = repair_switch_bflyt_tev_modes(dec, v_lyt)
-            if tev_fixes > 0:
-                writer.files[f.name] = _wrap_compression(repaired_lyt, comp)
-                warnings.append(f"Repaired {tev_fixes} Switch BFLYT TevMode/flag(s): {rel_path}/{f.name}")
+            miss_p, miss_g = find_missing_vanilla_bflyt_symbols(dec, v_lyt)
+            if (miss_p or miss_g) and f.name in vfiles:
+                writer.files[f.name] = vfiles[f.name]
+                warnings.append(
+                    f"Restored target vanilla BFLYT {rel_path}/{f.name} "
+                    f"(older mod missing {len(miss_p)} pane(s), {len(miss_g)} group(s))"
+                )
                 changed = True
             else:
-                writer.files[f.name] = orig
+                repaired_lyt, tev_fixes = repair_switch_bflyt_tev_modes(dec, v_lyt)
+                if tev_fixes > 0:
+                    writer.files[f.name] = _wrap_compression(repaired_lyt, comp)
+                    warnings.append(f"Repaired {tev_fixes} Switch BFLYT TevMode/flag(s): {rel_path}/{f.name}")
+                    changed = True
+                else:
+                    writer.files[f.name] = orig
         elif is_eftb(dec):
             v_vfxb: bytes | None = None
             if f.name in vfiles:
@@ -784,6 +841,26 @@ def _sanitize_switch_sarc(
                     warnings.append(f"{bas_msg}: {rel_path}/{f.name}")
                 changed = True
             else:
+                writer.files[f.name] = orig
+        elif f.name.endswith("Player_Link.bgparamlist") and dec[:4] == b"AAMP" and f.name in vfiles:
+            # Strip unknown top-level AAMP lists absent from vanilla Player_Link.bgparamlist
+            # (some Wii U/1.5.0 mods inject bogus list hashes that crash Switch 1.9.0 on boot).
+            try:
+                v_pl_dec, _ = _unwrap_compression(vfiles[f.name])
+                v_pio = oead.aamp.ParameterIO.from_binary(v_pl_dec)
+                m_pio = oead.aamp.ParameterIO.from_binary(dec)
+                extra_lists = [k for k in list(m_pio.lists.keys()) if k not in v_pio.lists]
+                if extra_lists:
+                    for k in extra_lists:
+                        del m_pio.lists[k]
+                    writer.files[f.name] = _wrap_compression(bytes(m_pio.to_binary()), comp)
+                    warnings.append(
+                        f"Stripped {len(extra_lists)} unknown AAMP list(s) from {rel_path}/{f.name}"
+                    )
+                    changed = True
+                else:
+                    writer.files[f.name] = orig
+            except Exception:
                 writer.files[f.name] = orig
         else:
             writer.files[f.name] = orig

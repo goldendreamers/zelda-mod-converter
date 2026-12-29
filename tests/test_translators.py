@@ -342,3 +342,55 @@ def test_find_matching_vanilla_vfxb_selects_best_eset_donor(tmp_path: Path) -> N
     assert matched == bike_vfxb
 
 
+def test_switch_190_forward_version_sarc_guards() -> None:
+    """Older Switch 1.5.0 layouts/XLNK/M_UI/Player_Link must not crash newer 1.9.0 targets."""
+    import struct
+    import oead
+    from zelda_mod_converter.converter import _sanitize_switch_sarc
+    from zelda_mod_converter.layout import find_missing_vanilla_bflyt_symbols
+
+    def _make_bflyt_le(panes: list[str], groups: list[str]) -> bytes:
+        secs = bytearray()
+        for nm in panes:
+            secs += b"pan1" + struct.pack("<I", 40) + b"\x00" * 4 + nm.encode("latin1").ljust(24, b"\x00") + b"\x00" * 4
+        for gn in groups:
+            secs += b"grp1" + struct.pack("<I", 44) + gn.encode("latin1").ljust(34, b"\x00") + b"\x00\x00"
+        hdr = b"FLYT\xff\xfe" + struct.pack("<HIIHH", 20, 0x08000000, 20 + len(secs), len(panes) + len(groups), 0)
+        return hdr + bytes(secs)
+
+    van_lyt = _make_bflyt_le(["T_Guide_00", "T_Guide_01"], ["RootGroup", "Group_00"])
+    old_lyt = _make_bflyt_le(["T_Guide_00", "T_Guide_01"], ["RootGroup"])
+    miss_p, miss_g = find_missing_vanilla_bflyt_symbols(old_lyt, van_lyt)
+    assert miss_p == [] and miss_g == ["Group_00"]
+
+    # Build vanilla 1.9.0 vs older 1.5.0 SARC containing BFLYT, bnsh, XLNK, and Player_Link.bgparamlist
+    v_pio = oead.aamp.ParameterIO()
+    m_pio = oead.aamp.ParameterIO()
+    m_pio.lists[oead.aamp.Name(0xA4F6CB6C)] = oead.aamp.ParameterList()
+
+    vw = oead.SarcWriter(endian=oead.Endianness.Little)
+    vw.files["blyt/PaGuideKeySmoke_00.bflyt"] = van_lyt
+    vw.files["bgsh/__ArchiveShader.bnsh"] = b"BNSH_190"
+    vw.files["SLink2/SLink2DB.sbslnk"] = b"XLNK" + b"\x00" * 1000
+    vw.files["Actor/GeneralParamList/Player_Link.bgparamlist"] = bytes(v_pio.to_binary())
+    _, van_sarc = vw.write()
+
+    mw = oead.SarcWriter(endian=oead.Endianness.Little)
+    mw.files["blyt/PaGuideKeySmoke_00.bflyt"] = old_lyt
+    mw.files["bgsh/__ArchiveShader.bnsh"] = b"BNSH_150"
+    mw.files["SLink2/SLink2DB.sbslnk"] = b"XLNK" + b"\x00" * 400
+    mw.files["Actor/GeneralParamList/Player_Link.bgparamlist"] = bytes(m_pio.to_binary())
+    _, mod_sarc = mw.write()
+
+    warns: list[str] = []
+    san_b, changed = _sanitize_switch_sarc(bytes(mod_sarc), bytes(van_sarc), warns, "Pack/Bootup.pack")
+    assert changed
+    out = oead.Sarc(san_b)
+    assert bytes(out.get_file("blyt/PaGuideKeySmoke_00.bflyt").data) == van_lyt
+    assert bytes(out.get_file("bgsh/__ArchiveShader.bnsh").data) == b"BNSH_190"
+    assert bytes(out.get_file("SLink2/SLink2DB.sbslnk").data) == b"XLNK" + b"\x00" * 1000
+    out_pio = oead.aamp.ParameterIO.from_binary(bytes(out.get_file("Actor/GeneralParamList/Player_Link.bgparamlist").data))
+    assert oead.aamp.Name(0xA4F6CB6C) not in out_pio.lists
+
+
+

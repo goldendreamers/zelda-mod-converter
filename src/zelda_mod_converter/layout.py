@@ -670,3 +670,52 @@ def repair_switch_bflyt_tev_modes(data: bytes, vanilla_data: bytes | None = None
         pos += sz
 
     return (bytes(out), fixes) if fixes else (data, 0)
+
+
+_BFLYT_PANE_TAGS = frozenset({b"pan1", b"pic1", b"txt1", b"wnd1", b"bnd1", b"prt1"})
+
+
+def _extract_bflyt_symbols(data: bytes) -> tuple[set[str], set[str]]:
+    """Return (pane_names, group_names) from a Switch LE BFLYT binary."""
+    if len(data) < 20 or data[:6] != b"FLYT\xff\xfe":
+        return set(), set()
+    pos = struct.unpack_from("<H", data, 6)[0]
+    n_sec = struct.unpack_from("<H", data, 16)[0]
+    panes: set[str] = set()
+    groups: set[str] = set()
+    for _ in range(n_sec):
+        if pos + 8 > len(data):
+            break
+        tag = data[pos : pos + 4]
+        sz = struct.unpack_from("<I", data, pos + 4)[0]
+        if sz < 8 or pos + sz > len(data):
+            break
+        if tag in _BFLYT_PANE_TAGS and sz >= 36:
+            nm = data[pos + 12 : pos + 36].split(b"\x00", 1)[0].decode("latin1", errors="ignore")
+            if nm:
+                panes.add(nm)
+        elif tag == b"grp1" and sz >= 42:
+            nm = data[pos + 8 : pos + 42].split(b"\x00", 1)[0].decode("latin1", errors="ignore")
+            if nm:
+                groups.add(nm)
+        pos += sz
+    return panes, groups
+
+
+def find_missing_vanilla_bflyt_symbols(
+    mod_data: bytes, vanilla_data: bytes | None
+) -> tuple[list[str], list[str]]:
+    """Return (missing_panes, missing_groups) present in target vanilla BFLYT but absent in mod BFLYT.
+
+    Newer BotW Switch versions (e.g. 1.8.0/1.9.0) add UI panes (*_TH, Zelda Notes, P_Blur_00) and
+    grp1 groups (e.g. Group_00 in PaGuideKeySmoke_00.bflyt) referenced by newer .bflan animations
+    and game code; overwriting them with an older 1.5.0 .bflyt causes null-pointer crashes.
+    """
+    if vanilla_data is None:
+        return [], []
+    vp, vg = _extract_bflyt_symbols(vanilla_data)
+    if not vp and not vg:
+        return [], []
+    mp, mg = _extract_bflyt_symbols(mod_data)
+    return sorted(vp - mp), sorted(vg - mg)
+

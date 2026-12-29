@@ -1550,7 +1550,11 @@ def merge_switch_mods(
 
         # Sanitize Wii U leftovers (.sbeco, BLAL, XLNK, MSBT, .Tex2.sbfres, cyclic .bas, etc.) inside
         # Pack/*.pack and Actor/Pack/*.sbactorpack (both Base and DLC)
-        sarc_targets = list(merged_romfs.glob("Pack/*.pack")) + list(merged_romfs.glob("Actor/Pack/*.sbactorpack"))
+        sarc_targets = (
+            list(merged_romfs.glob("Pack/*.pack"))
+            + list(merged_romfs.glob("Layout/*.sblarc"))
+            + list(merged_romfs.glob("Actor/Pack/*.sbactorpack"))
+        )
         if dlc_layers and merged_dlc_romfs.is_dir():
             sarc_targets += list(merged_dlc_romfs.glob("Pack/*.pack")) + list(
                 merged_dlc_romfs.glob("Actor/Pack/*.sbactorpack")
