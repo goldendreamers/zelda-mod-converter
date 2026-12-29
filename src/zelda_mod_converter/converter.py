@@ -708,6 +708,33 @@ def _sanitize_switch_sarc(
         elif (
             f.name in vfiles
             and orig != vfiles[f.name]
+            and dec[:4] == b"BNTX"
+            and len(dec) >= 0x28
+        ):
+            # Guard against older Switch 1.5.0 layout __Combined.bntx (e.g. 919 textures)
+            # downgrading newer 1.8.0/1.9.0 vanilla BNTX (927 textures, missing Portuguese/Thai/Zelda Notes
+            # textures referenced by 1.9.0 .bflan animations -> null-pointer crash).
+            try:
+                v_bntx, _ = _unwrap_compression(vfiles[f.name])
+            except Exception:
+                v_bntx = b""
+            if len(v_bntx) >= 0x28 and v_bntx[:4] == b"BNTX":
+                mod_cnt = struct.unpack_from("<I", dec, 0x24)[0]
+                van_cnt = struct.unpack_from("<I", v_bntx, 0x24)[0]
+                if mod_cnt < van_cnt:
+                    writer.files[f.name] = vfiles[f.name]
+                    warnings.append(
+                        f"Restored target vanilla BNTX {rel_path}/{f.name} "
+                        f"(older mod had {mod_cnt} textures vs vanilla {van_cnt})"
+                    )
+                    changed = True
+                else:
+                    writer.files[f.name] = orig
+            else:
+                writer.files[f.name] = orig
+        elif (
+            f.name in vfiles
+            and orig != vfiles[f.name]
             and (
                 f.name.lower().endswith(".bnsh")
                 or ("region" in Path(f.name).name.lower() and f.name.lower().endswith(".bflan"))

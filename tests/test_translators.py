@@ -371,6 +371,7 @@ def test_switch_190_forward_version_sarc_guards() -> None:
     vw = oead.SarcWriter(endian=oead.Endianness.Little)
     vw.files["blyt/PaGuideKeySmoke_00.bflyt"] = van_lyt
     vw.files["bgsh/__ArchiveShader.bnsh"] = b"BNSH_190"
+    vw.files["timg/__Combined.bntx"] = b"BNTX\x00\x00\x00\x00" + b"\x00" * 0x1C + struct.pack("<I", 927) + b"\x00" * 16
     vw.files["SLink2/SLink2DB.sbslnk"] = b"XLNK" + b"\x00" * 1000
     vw.files["Actor/GeneralParamList/Player_Link.bgparamlist"] = bytes(v_pio.to_binary())
     _, van_sarc = vw.write()
@@ -378,6 +379,7 @@ def test_switch_190_forward_version_sarc_guards() -> None:
     mw = oead.SarcWriter(endian=oead.Endianness.Little)
     mw.files["blyt/PaGuideKeySmoke_00.bflyt"] = old_lyt
     mw.files["bgsh/__ArchiveShader.bnsh"] = b"BNSH_150"
+    mw.files["timg/__Combined.bntx"] = b"BNTX\x00\x00\x00\x00" + b"\x00" * 0x1C + struct.pack("<I", 919) + b"\x00" * 16
     mw.files["SLink2/SLink2DB.sbslnk"] = b"XLNK" + b"\x00" * 400
     mw.files["Actor/GeneralParamList/Player_Link.bgparamlist"] = bytes(m_pio.to_binary())
     _, mod_sarc = mw.write()
@@ -388,6 +390,7 @@ def test_switch_190_forward_version_sarc_guards() -> None:
     out = oead.Sarc(san_b)
     assert bytes(out.get_file("blyt/PaGuideKeySmoke_00.bflyt").data) == van_lyt
     assert bytes(out.get_file("bgsh/__ArchiveShader.bnsh").data) == b"BNSH_190"
+    assert struct.unpack_from("<I", bytes(out.get_file("timg/__Combined.bntx").data), 0x24)[0] == 927
     assert bytes(out.get_file("SLink2/SLink2DB.sbslnk").data) == b"XLNK" + b"\x00" * 1000
     out_pio = oead.aamp.ParameterIO.from_binary(bytes(out.get_file("Actor/GeneralParamList/Player_Link.bgparamlist").data))
     assert oead.aamp.Name(0xA4F6CB6C) not in out_pio.lists
